@@ -137,6 +137,10 @@ class ManualApp(Gtk.Application):
         stop_btn.add_css_class("destructive-action")
         stop_btn.connect("clicked", lambda *_: self.send({"type": "stop_listener"}))
 
+        clear_all_btn = Gtk.Button(label="Eliminar todas")
+        clear_all_btn.add_css_class("destructive-action")
+        clear_all_btn.connect("clicked", lambda *_: self.clear_all_steps())
+
         compact_btn = Gtk.Button(label="Modo compacto")
         compact_btn.connect("clicked", lambda *_: self.toggle_compact())
 
@@ -147,6 +151,7 @@ class ManualApp(Gtk.Application):
         top.append(open_btn)
         top.append(export_btn)
         top.append(stop_btn)
+        top.append(clear_all_btn)
         top.append(compact_btn)
 
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12, margin_start=12, margin_end=12,
@@ -224,14 +229,19 @@ class ManualApp(Gtk.Application):
         for step in self.steps:
             row = Gtk.ListBoxRow()
             box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10, margin=6)
-            thumb = Gtk.Picture.new_for_filename(step["file"])
-            thumb.set_content_fit(Gtk.ContentFit.CONTAIN)
-            thumb.set_size_request(96, 56)
+            if step.get("pending") or not os.path.exists(step["file"]):
+                thumb = Gtk.Spinner(spinning=True)
+                thumb.set_size_request(96, 56)
+            else:
+                thumb = Gtk.Picture.new_for_filename(step["file"])
+                thumb.set_content_fit(Gtk.ContentFit.CONTAIN)
+                thumb.set_size_request(96, 56)
             box.append(thumb)
             text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
             num = Gtk.Label(label=f"Paso {step['number']}", xalign=0)
             num.add_css_class("dim-label")
-            caption = Gtk.Label(label=step.get("caption", ""), xalign=0,
+            caption_text = "Procesando imagen…" if step.get("pending") else step.get("caption", "")
+            caption = Gtk.Label(label=caption_text, xalign=0,
                                 ellipsize=Pango.EllipsizeMode.END, wrap=True)
             text.append(num)
             text.append(caption)
@@ -274,6 +284,10 @@ class ManualApp(Gtk.Application):
         if self.selected_step is None:
             return
         self.send({"type": "delete_step", "number": self.selected_step})
+        self.selected_step = None
+
+    def clear_all_steps(self):
+        self.send({"type": "clear_steps"})
         self.selected_step = None
 
     def load_project(self):

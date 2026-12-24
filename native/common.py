@@ -15,7 +15,17 @@ BASE_DIR = Path.home() / "Manuales"
 STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", str(Path.home() / ".local" / "state"))) / "makeusermanual"
 SOCKET_PATH = STATE_DIR / "manual.sock"
 STATE_FILE = STATE_DIR / "state.json"
+CONFIG_FILE = STATE_DIR / "config.json"
 DEBUG_FILE = STATE_DIR / "debug.log"
+
+DEFAULT_CONFIG = {
+    "color": "#ffb248",
+    "opacity": 40,
+    "diameter": 44,
+    "crop": False,
+    "cropWidth": 900,
+    "cropHeight": 700,
+}
 
 
 def debug_log(text):
@@ -99,6 +109,27 @@ def save_state(state):
     tmp.replace(STATE_FILE)
 
 
+def load_config():
+    config = dict(DEFAULT_CONFIG)
+    if CONFIG_FILE.exists():
+        try:
+            data = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                for key in config:
+                    if key in data:
+                        config[key] = data[key]
+        except (ValueError, OSError):
+            pass
+    return config
+
+
+def save_config(config):
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = CONFIG_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp.replace(CONFIG_FILE)
+
+
 def steps_path(project):
     return project_dir(project) / "steps.json"
 
@@ -123,7 +154,17 @@ def save_steps(project, steps):
     tmp.replace(path)
 
 
-def annotate_png(png_bytes, x, y, dpr=1.0, radius=22, viewport=None):
+def parse_color(value):
+    text = str(value or "").strip().lstrip("#")
+    if re.fullmatch(r"[0-9a-fA-F]{3}", text):
+        text = "".join(ch * 2 for ch in text)
+    if not re.fullmatch(r"[0-9a-fA-F]{6}", text):
+        return "#" + DEFAULT_CONFIG["color"].lstrip("#")
+    return "#" + text.lower()
+
+
+def annotate_png(png_bytes, x, y, dpr=1.0, radius=22, viewport=None, color=None, opacity=None,
+                 crop=False, crop_width=900, crop_height=700):
     img = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
     if viewport and viewport[0] > 0 and viewport[1] > 0:
         sx = img.width / float(viewport[0])
@@ -136,10 +177,27 @@ def annotate_png(png_bytes, x, y, dpr=1.0, radius=22, viewport=None):
     width = max(2, round(4 * scale))
     ring = (cx - r, cy - r, cx + r, cy + r)
 
+    hex_color = parse_color(color)
+    rgb = tuple(int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+    alpha = max(0, min(255, round(float(opacity if opacity is not None else DEFAULT_CONFIG["opacity"]) * 255 / 100)))
+    outline_alpha = min(255, alpha + 130)
+
     overlay = Image.new("RGBA", img.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    draw.ellipse(ring, fill=(255, 178, 72, 100), outline=(255, 146, 0, 230), width=width)
+    draw.ellipse(ring, fill=(*rgb, alpha), outline=(*rgb, outline_alpha), width=width)
+    img = Image.alpha_composite(img, overlay).convert("RGB")
+
+    if crop:
+        cw = max(120, int(round(float(crop_width) * scale)))
+        ch = max(120, int(round(float(crop_height) * scale)))
+        left = int(round(cx - cw / 2))
+        top = int(round(cy - ch / 2))
+        left = max(0, min(left, img.width - cw)) if img.width >= cw else 0
+        top = max(0, min(top, img.height - ch)) if img.height >= ch else 0
+        right = min(img.width, left + cw)
+        bottom = min(img.height, top + ch)
+        img = img.crop((left, top, right, bottom))
 
     out = io.BytesIO()
-    Image.alpha_composite(img, overlay).convert("RGB").save(out, format="PNG")
+    img.save(out, format="PNG")
     return out.getvalue()

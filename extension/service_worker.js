@@ -5,7 +5,8 @@ let selectedTabId = null;
 let project = "";
 let lastError = "";
 let seq = 0;
-let captureChain = Promise.resolve();
+let config = null;
+let lastViewport = null;
 
 function nativeRequest(message) {
   return new Promise((resolve, reject) => {
@@ -39,6 +40,7 @@ async function syncFromDaemon(sender) {
     const res = await nativeRequest({ type: "get_state" });
     listening = Boolean(res.state?.listening);
     project = res.state?.project || project;
+    if (res.config) config = res.config;
     const daemonTab = res.state?.tabId ?? null;
     if (listening && daemonTab !== null && sender?.tab?.id && daemonTab !== sender.tab.id) {
       let alive = false;
@@ -65,33 +67,60 @@ async function syncFromDaemon(sender) {
   }
 }
 
+async function pushConfig(tabId) {
+  if (!config || tabId === undefined || tabId === null) return;
+  try { await chrome.tabs.sendMessage(tabId, { type: "config", config }); } catch (_) {}
+}
+
 async function inject(tab) {
   await chrome.scripting.executeScript({
     target: { tabId: tab.id, allFrames: true },
     files: ["content_script.js"]
   });
+  await pushConfig(tab.id);
 }
 
-async function debug(text) {
-  try { await nativeRequest({ type: "debug", text }); } catch (_) {}
+function debug(text) {
+  try { nativeRequest({ type: "debug", text }).catch(() => {}); } catch (_) {}
+}
+
+const captureJobs = [];
+let captureBusy = false;
+
+function queueCapture(msg, sender) {
+  captureJobs.push({ msg, sender });
+  if (captureBusy) return;
+  captureBusy = true;
+  (async () => {
+    while (captureJobs.length) {
+      const job = captureJobs.shift();
+      try {
+        await performCapture(job.msg, job.sender);
+      } catch (err) {
+        lastError = err.message;
+        notify(lastError);
+      }
+    }
+    captureBusy = false;
+  })();
 }
 
 async function performCapture(msg, sender) {
   if (tabId === null || sender.tab?.id !== tabId) {
-    await debug(`ignored click sender=${sender.tab?.id} tabId=${tabId}`);
+    debug(`ignored click sender=${sender.tab?.id} tabId=${tabId}`);
     return;
   }
   const windowId = sender.tab.windowId;
   if (windowId === undefined) {
-    await debug("ignored click: sin windowId");
+    debug("ignored click: sin windowId");
     return;
   }
 
   const [active] = await chrome.tabs.query({ windowId, active: true });
-  await debug(`click x=${msg.x} y=${msg.y} sender=${sender.tab.id} target=${tabId} active=${active?.id}`);
+  debug(`click x=${msg.x} y=${msg.y} sender=${sender.tab.id} target=${tabId} active=${active?.id}`);
   if (!active || active.id !== tabId) {
     lastError = "La pestaña seleccionada no está activa; vuelve a ella para capturar.";
-    await debug(`ignored click: pestaña inactiva ${active?.id}`);
+    debug(`ignored click: pestaña inactiva ${active?.id}`);
     await notify(lastError);
     return;
   }
@@ -100,13 +129,19 @@ async function performCapture(msg, sender) {
   try {
     dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
   } catch (err) {
-    lastError = "captureVisibleTab: " + err.message;
-    await notify(lastError);
-    throw err;
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    try {
+      dataUrl = await chrome.tabs.captureVisibleTab(windowId, { format: "png" });
+    } catch (err2) {
+      lastError = "captureVisibleTab: " + err2.message;
+      await notify(lastError);
+      throw err2;
+    }
   }
-  await debug("captureVisibleTab ok " + dataUrl.length + " chars");
+  debug("captureVisibleTab ok " + dataUrl.length + " chars");
   const png_base64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-  await nativeRequest({
+  // No bloquear el siguiente screenshot: Python procesa/anota en segundo plano.
+  nativeRequest({
     type: "capture",
     tabId,
     x: msg.x,
@@ -118,6 +153,9 @@ async function performCapture(msg, sender) {
     png_base64,
     title: active.title || "",
     url: active.url || ""
+  }).catch((err) => {
+    lastError = err.message;
+    notify(lastError);
   });
   lastError = "";
 }
@@ -147,6 +185,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           selectedTab,
           project,
           lastError,
+          config: res.config,
           state: res.state,
           steps: res.steps
         });
@@ -173,7 +212,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
 
-      if (["get_image", "update_caption", "delete_step", "export_markdown", "open_folder"].includes(msg.type)) {
+      if (msg.type === "set_config") {
+        const res = await nativeRequest({ type: "set_config", config: msg.config });
+        config = res.config;
+        if (tabId !== null) await pushConfig(tabId);
+        else {
+          const tabs = await chrome.tabs.query({});
+          for (const t of tabs) await pushConfig(t.id);
+        }
+        sendResponse({ ok: true, config });
+        return;
+      }
+
+      if (["get_image", "update_caption", "delete_step", "clear_steps", "export_markdown", "open_folder"].includes(msg.type)) {
         const res = await nativeRequest(msg);
         sendResponse({ ok: true, ...res });
         return;
@@ -219,7 +270,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       if (msg.type === "click_captured") {
         const wasListening = listening;
-        await debug(`click_captured from=${sender.tab?.id} target=${msg.target} wasListening=${wasListening} tabId=${tabId}`);
+        await debug(`click_captured from=${sender.tab?.id} x=${msg.x} y=${msg.y} wasListening=${wasListening} tabId=${tabId}`);
+        if (msg.isTop && msg.vw > 0 && msg.vh > 0) {
+          lastViewport = { vw: msg.vw, vh: msg.vh, dpr: msg.dpr };
+        }
+        if (!lastViewport && msg.vw > 0 && msg.vh > 0) {
+          lastViewport = { vw: msg.vw, vh: msg.vh, dpr: msg.dpr };
+        }
+        const payload = { ...msg, ...(lastViewport || {}) };
         await syncFromDaemon(sender);
         if (!listening) {
           await debug("ignored click: daemon no está escuchando");
@@ -233,13 +291,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!wasListening) {
           try { await inject(sender.tab); } catch (_) {}
         }
-        captureChain = captureChain
-          .then(() => performCapture(msg, sender))
-          .then(() => new Promise((resolve) => setTimeout(resolve, 550)))
-          .catch((err) => {
-            lastError = err.message;
-            notify(lastError);
-          });
+        queueCapture(payload, sender);
         return;
       }
 

@@ -12,19 +12,34 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from common import (
     SOCKET_PATH, STATE_DIR, annotate_png, debug_log, iter_json_lines,
-    load_state, load_steps, project_dir, sanitize_project, save_state, save_steps
+    load_config, load_state, load_steps, parse_color, project_dir,
+    sanitize_project, save_config, save_state, save_steps
 )
 
 CLIENTS = set()
 CLIENTS_LOCK = threading.Lock()
+STATE_LOCK = threading.Lock()
 STATE = load_state()
+CONFIG = load_config()
 
 
 def state_payload():
     project = STATE.get("project", "mi-manual")
+    steps = []
+    for step in load_steps(project):
+        item = dict(step)
+        try:
+            st = Path(step["file"]).stat()
+            item["size"] = st.st_size
+            item["mtime"] = st.st_mtime_ns
+        except OSError:
+            item["size"] = 0
+            item["mtime"] = 0
+        steps.append(item)
     return {
         "state": dict(STATE),
-        "steps": load_steps(project),
+        "config": dict(CONFIG),
+        "steps": steps,
     }
 
 
@@ -65,13 +80,27 @@ def renumber_steps(project, steps):
 def dispatch(msg):
     kind = msg.get("type")
     req_id = msg.get("req_id")
-    if kind in ("start", "stop", "stop_listener", "capture", "debug"):
+    if kind in ("start", "stop", "stop_listener", "set_config", "capture", "clear_steps", "debug"):
         debug_log(f"{kind} {json.dumps({k: v for k, v in msg.items() if k not in ('png_base64', 'req_id')}, ensure_ascii=False)[:300]}")
 
     def ok(**extra):
         return {"type": "ok", "req_id": req_id, **extra}
 
     if kind == "get_state":
+        return ok(**state_payload())
+
+    if kind == "set_config":
+        incoming = msg.get("config")
+        if not isinstance(incoming, dict):
+            raise ValueError("Configuración inválida")
+        CONFIG["color"] = parse_color(incoming.get("color", CONFIG["color"]))
+        CONFIG["opacity"] = max(5, min(100, float(incoming.get("opacity", CONFIG["opacity"]))))
+        CONFIG["diameter"] = max(8, min(500, float(incoming.get("diameter", CONFIG["diameter"]))))
+        CONFIG["crop"] = bool(incoming.get("crop", CONFIG.get("crop", False)))
+        CONFIG["cropWidth"] = max(200, min(4000, int(float(incoming.get("cropWidth", CONFIG.get("cropWidth", 900))))))
+        CONFIG["cropHeight"] = max(200, min(4000, int(float(incoming.get("cropHeight", CONFIG.get("cropHeight", 700))))))
+        save_config(CONFIG)
+        broadcast_state()
         return ok(**state_payload())
 
     if kind == "set_project":
@@ -130,36 +159,64 @@ def dispatch(msg):
         return ok()
 
     if kind == "capture":
-        if not STATE.get("listening"):
-            raise ValueError("El listener no está activo")
-        raw = base64.b64decode(msg.get("png_base64", ""))
-        if not raw:
-            raise ValueError("Captura vacía")
-        name = sanitize_project(STATE.get("project") or "mi-manual")
-        folder = project_dir(name)
-        steps = load_steps(name)
-        number = len(steps) + 1
-        viewport = (float(msg.get("vw") or 0), float(msg.get("vh") or 0))
-        annotated = annotate_png(raw, float(msg.get("x", 0)), float(msg.get("y", 0)),
-                                 float(msg.get("dpr", 1)), viewport=viewport)
-        filename = f"{number:03d}.png"
-        target = str(msg.get("target") or "").strip()
-        path = folder / filename
-        path.write_bytes(annotated)
-        step = {
-            "number": number,
-            "file": str(path),
-            "x": msg.get("x", 0),
-            "y": msg.get("y", 0),
-            "dpr": msg.get("dpr", 1),
-            "target": target,
-            "title": str(msg.get("title") or ""),
-            "url": str(msg.get("url") or ""),
-            "caption": f"Paso {number}: haz clic en {target}" if target else f"Paso {number}",
-        }
-        steps.append(step)
-        save_steps(name, steps)
-        broadcast_state()
+        with STATE_LOCK:
+            if not STATE.get("listening"):
+                raise ValueError("El listener no está activo")
+            name = sanitize_project(STATE.get("project") or "mi-manual")
+            folder = project_dir(name)
+            steps = load_steps(name)
+            number = len(steps) + 1
+            viewport = (float(msg.get("vw") or 0), float(msg.get("vh") or 0))
+            radius = float(CONFIG["diameter"]) / 2
+            config = dict(CONFIG)
+            # reserve slot
+            filename = f"{number:03d}.png"
+            path = folder / filename
+            target = str(msg.get("target") or "").strip()
+            step = {
+                "number": number,
+                "file": str(path),
+                "x": msg.get("x", 0),
+                "y": msg.get("y", 0),
+                "dpr": msg.get("dpr", 1),
+                "target": target,
+                "title": str(msg.get("title") or ""),
+                "url": str(msg.get("url") or ""),
+                "caption": f"Paso {number}: haz clic en {target}" if target else f"Paso {number}",
+                "pending": True,
+            }
+            steps.append(step)
+            save_steps(name, steps)
+            broadcast_state()
+
+        try:
+            raw = base64.b64decode(msg.get("png_base64", ""))
+            if not raw:
+                raise ValueError("Captura vacía")
+            annotated = annotate_png(raw, float(msg.get("x", 0)), float(msg.get("y", 0)),
+                                     float(msg.get("dpr", 1)), radius=radius, viewport=viewport,
+                                     color=config["color"], opacity=config["opacity"],
+                                     crop=bool(config.get("crop", False)),
+                                     crop_width=config.get("cropWidth", 900),
+                                     crop_height=config.get("cropHeight", 700))
+            path.write_bytes(annotated)
+        except Exception:
+            with STATE_LOCK:
+                steps = load_steps(name)
+                steps = [s for s in steps if s.get("number") != number]
+                renumber_steps(name, steps)
+                save_steps(name, steps)
+                broadcast_state()
+            raise
+
+        with STATE_LOCK:
+            steps = load_steps(name)
+            for s in steps:
+                if s.get("number") == number:
+                    s.pop("pending", None)
+                    break
+            save_steps(name, steps)
+            broadcast_state()
         return ok(number=number, file=str(path))
 
     if kind == "update_caption":
@@ -186,6 +243,16 @@ def dispatch(msg):
         save_steps(name, steps)
         broadcast_state()
         return ok()
+
+    if kind == "clear_steps":
+        name = sanitize_project(STATE.get("project") or "mi-manual")
+        folder = project_dir(name)
+        for step in load_steps(name):
+            Path(step["file"]).unlink(missing_ok=True)
+        (folder / "manual.md").unlink(missing_ok=True)
+        save_steps(name, [])
+        broadcast_state()
+        return ok(**state_payload())
 
     if kind == "export_markdown":
         name = sanitize_project(STATE.get("project") or "mi-manual")
@@ -240,14 +307,25 @@ class Server(socketserver.ThreadingUnixStreamServer):
 def main():
     os.umask(0o077)
     STATE_DIR.mkdir(parents=True, exist_ok=True)
+    lock_path = STATE_DIR / "manual.lock"
+    lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        import fcntl
+        fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(lock_fd)
+        print("Daemon ya en ejecución", file=sys.stderr)
+        return 0
+
     if SOCKET_PATH.exists():
         probe = __import__("socket").socket(__import__("socket").AF_UNIX)
         try:
             probe.connect(str(SOCKET_PATH))
+            os.close(lock_fd)
             print("Daemon ya en ejecución", file=sys.stderr)
             return 0
         except OSError:
-            SOCKET_PATH.unlink()
+            SOCKET_PATH.unlink(missing_ok=True)
         finally:
             probe.close()
 
@@ -258,6 +336,7 @@ def main():
     finally:
         server.server_close()
         SOCKET_PATH.unlink(missing_ok=True)
+        os.close(lock_fd)
     return 0
 
 
