@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Manual Maker</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; color-scheme: light dark; }
+    body { width: 360px; margin: 0; padding: 12px; box-sizing: border-box; }
+    h1 { font-size: 15px; margin: 0 0 10px; }
+    label { display: block; font-size: 12px; font-weight: 600; margin-bottom: 4px; }
+    input[type="text"] { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid #8886; background: transparent; color: inherit; }
+    .row { display: flex; gap: 8px; margin: 10px 0; }
+    button { padding: 7px 10px; border-radius: 6px; border: 1px solid #8886; background: #8882; color: inherit; cursor: pointer; font-size: 12px; }
+    button:hover:not(:disabled) { background: #8884; }
+    button.primary { background: #1a73e8; border-color: #1a73e8; color: #fff; font-weight: 600; }
+    #tabList { max-height: 300px; overflow-y: auto; border: 1px solid #8884; border-radius: 6px; }
+    .tab { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-bottom: 1px solid #8883; cursor: pointer; font-size: 12px; }
+    .tab:last-child { border-bottom: none; }
+    .tab.selected { background: #1a73e822; }
+    .tab.disabled { opacity: 0.45; cursor: not-allowed; }
+    .tab img { width: 16px; height: 16px; flex: none; }
+    .tab .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .tab .host { font-size: 10px; opacity: 0.7; }
+    #status { margin-top: 10px; font-size: 11px; line-height: 1.5; opacity: 0.85; min-height: 30px; }
+    #status.error { color: #d93025; opacity: 1; }
+  </style>
+</head>
+<body>
+  <h1>Manual Maker</h1>
+
+  <label for="project">Nombre del proyecto</label>
+  <input id="project" type="text" placeholder="ej. panel-administracion" autocomplete="off">
+
+  <div class="row">
+    <button id="detect" class="primary">Detectar pestañas</button>
+  </div>
+
+  <div id="tabList"></div>
+  <div id="status">Selecciona una pestaña para abrir el panel de capturas.</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

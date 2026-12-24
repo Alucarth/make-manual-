@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <title>Manual Maker · Capturas</title>
+  <style>
+    :root { font-family: system-ui, sans-serif; color-scheme: light dark; }
+    body { margin: 0; padding: 10px; box-sizing: border-box; font-size: 12px; }
+    h1 { font-size: 14px; margin: 0 0 6px; }
+    #status { font-size: 11px; opacity: 0.85; margin-bottom: 8px; line-height: 1.4; }
+    #status.error { color: #d93025; opacity: 1; }
+    #selectedTab { font-size: 11px; opacity: 0.8; margin-bottom: 8px; overflow: hidden;
+                   text-overflow: ellipsis; white-space: nowrap; }
+    .bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+    button { padding: 6px 9px; font-size: 11px; border-radius: 5px; border: 1px solid #8886;
+             background: #8882; color: inherit; cursor: pointer; }
+    button:hover:not(:disabled) { background: #8884; }
+    button:disabled { opacity: 0.45; cursor: default; }
+    button.primary { background: #1a73e8; border-color: #1a73e8; color: #fff; font-weight: 600; }
+    button.danger { background: #c5221f; border-color: #c5221f; color: #fff; }
+    .project { display: flex; gap: 6px; margin-bottom: 10px; }
+    .project input { flex: 1; min-width: 0; padding: 5px 7px; border-radius: 5px;
+                     border: 1px solid #8886; background: transparent; color: inherit; font-size: 11px; }
+    .step { border: 1px solid #8884; border-radius: 6px; margin-bottom: 10px; padding: 8px; }
+    .step h2 { font-size: 12px; margin: 0 0 6px; }
+    .step img { width: 100%; border-radius: 4px; border: 1px solid #8883; display: block; margin-bottom: 6px; }
+    .step .edit { display: flex; gap: 6px; }
+    .step input { flex: 1; min-width: 0; padding: 4px 6px; border-radius: 4px;
+                  border: 1px solid #8886; background: transparent; color: inherit; font-size: 11px; }
+    .empty { opacity: 0.7; text-align: center; padding: 20px 8px; }
+  </style>
+</head>
+<body>
+  <h1>Manual Maker · Capturas</h1>
+  <div id="status">Cargando…</div>
+  <div id="selectedTab"></div>
+  <div class="project">
+    <input id="project" type="text" placeholder="Nombre del proyecto" autocomplete="off">
+    <button id="saveProject">Guardar</button>
+  </div>
+  <div class="bar">
+    <button id="start" class="primary">Iniciar captura</button>
+    <button id="stop" class="danger">Detener captura</button>
+    <button id="openFolder">Abrir carpeta</button>
+    <button id="export">Exportar Markdown</button>
+  </div>
+  <div id="steps"></div>
+  <script src="sidepanel.js"></script>
+</body>
+</html>
